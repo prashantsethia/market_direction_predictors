@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "btc-predictor"
+version = "0.1.0"
+description = "Live 10-minute Bitcoin up/down direction predictor with pluggable time-series models"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26.0",
+    "pandas>=2.1.0",
+    "requests>=2.31.0",
+]
+
+[project.optional-dependencies]
+timesfm = [
+    "timesfm[torch]",
+]
+timesfm-mlx = [
+    "timesfm[mlx]",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+btc-predict = "btc_predictor.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
