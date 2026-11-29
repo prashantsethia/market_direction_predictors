@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "option-plotter"
+version = "0.1.0"
+description = "Plot option prices and option-price-to-strike percentages over future expiration dates for -10%, strike, and +10% strikes"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "matplotlib>=3.8.0",
+    "numpy>=1.26.0",
+    "pandas>=2.1.0",
+    "yfinance>=0.2.40",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+option-plot = "option_plotter.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
