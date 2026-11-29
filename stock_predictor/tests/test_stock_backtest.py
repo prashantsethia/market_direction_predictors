@@ -66,16 +66,39 @@ class TestStockBacktestSweep(unittest.TestCase):
             min_score=0.70,
         )
 
-        self.assertEqual(res.total_day_predictions, 20)
-        self.assertEqual(res.selected_day_predictions, 10)
+        self.assertEqual(res.horizon_days, 10)
+        self.assertEqual(res.total_day_predictions, 40)
+        self.assertEqual(res.selected_day_predictions, 20)
         self.assertAlmostEqual(res.day_discarded_pct, 50.0)
         self.assertAlmostEqual(res.day_directional_accuracy, 1.0)
-        self.assertAlmostEqual(res.d5_discarded_pct, 50.0)
-        self.assertAlmostEqual(res.d5_directional_accuracy, 1.0)
+        self.assertAlmostEqual(res.horizon_discarded_pct, 50.0)
+        self.assertAlmostEqual(res.horizon_directional_accuracy, 1.0)
 
-        self.assertEqual(sum(b.count for b in res.histogram), 20)
+        self.assertEqual(sum(b.count for b in res.histogram), 40)
         hist_text = format_histogram(res.histogram, score_by="confidence", min_score=0.70)
         self.assertIn("Prediction Value Distribution", hist_text)
+
+    def test_custom_horizon_backtest(self) -> None:
+        df = self._uptrend_df(200)
+        predictor = StockDirectionPredictor(forecaster=_MixedConfidenceForecaster())
+
+        res = run_symbol_backtest(
+            symbol="GOOG",
+            df=df,
+            predictor=predictor,
+            context_length=50,
+            num_windows=4,
+            stride=1,
+            score_by="confidence",
+            min_score=0.70,
+            horizon=5,
+        )
+
+        self.assertEqual(res.horizon_days, 5)
+        self.assertEqual(res.total_day_predictions, 20)
+        self.assertEqual(res.selected_day_predictions, 10)
+        self.assertAlmostEqual(res.horizon_discarded_pct, 50.0)
+        self.assertAlmostEqual(res.horizon_directional_accuracy, 1.0)
 
     def test_all_discarded_returns_nan_without_error(self) -> None:
         df = self._uptrend_df(120)
@@ -121,9 +144,12 @@ class TestStockBacktestSweep(unittest.TestCase):
             )
 
             self.assertEqual(len(results), len(symbols) * len(ctx_lengths))
+            self.assertTrue(all(r.horizon_days == 10 for r in results))
             self.assertTrue(out_csv.exists())
             saved = pd.read_csv(out_csv)
             self.assertIn("day_discarded_pct", saved.columns)
+            self.assertIn("horizon_days", saved.columns)
+            self.assertIn("horizon_directional_accuracy", saved.columns)
 
 
 if __name__ == "__main__":

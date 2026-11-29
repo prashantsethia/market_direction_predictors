@@ -1,4 +1,4 @@
-"""Model-agnostic 5-day day-by-day stock direction predictor."""
+"""Model-agnostic day-by-day stock direction predictor."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import pandas as pd
 from stock_predictor.data_fetcher import LiveStockData
 from stock_predictor.models import BaseForecaster, create_forecaster
 
+DEFAULT_HORIZON_DAYS = 10
 Direction = Literal["UP", "DOWN", "FLAT"]
 TargetMode = Literal["price", "returns"]
 
@@ -87,19 +88,22 @@ def build_past_only_covariates(df: pd.DataFrame, include_log_price: bool = False
 
 
 class StockDirectionPredictor:
-    """Predicts stock UP/DOWN direction for each of the next 5 trading days."""
+    """Predicts stock UP/DOWN direction for each of the next N trading days (default: 10)."""
 
     def __init__(self, forecaster: BaseForecaster | None = None) -> None:
         self.forecaster = forecaster or create_forecaster("timesfm3")
 
-    def predict_next_5_days(
+    def predict_next_days(
         self,
         stock_data: LiveStockData,
+        horizon: int = DEFAULT_HORIZON_DAYS,
         context_length: int = 250,
         use_covariates: bool = False,
         target: TargetMode = "price",
     ) -> StockForecastResult:
-        horizon = 5
+        """Forecast daily prices and UP/DOWN directions for the next `horizon` trading days."""
+        if horizon <= 0:
+            raise ValueError(f"horizon must be a positive integer, got {horizon}.")
         df = stock_data.df.tail(context_length).copy()
         if len(df) < 32:
             raise ValueError(f"Need at least 32 daily points for reliable context, got {len(df)}.")
@@ -188,4 +192,20 @@ class StockDirectionPredictor:
             up_days_count=up_count,
             down_days_count=down_count,
             days=days,
+        )
+
+    def predict_next_5_days(
+        self,
+        stock_data: LiveStockData,
+        context_length: int = 250,
+        use_covariates: bool = False,
+        target: TargetMode = "price",
+    ) -> StockForecastResult:
+        """Backward-compatible helper for a fixed 5-day forecast."""
+        return self.predict_next_days(
+            stock_data=stock_data,
+            horizon=5,
+            context_length=context_length,
+            use_covariates=use_covariates,
+            target=target,
         )

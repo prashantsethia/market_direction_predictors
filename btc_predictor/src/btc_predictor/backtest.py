@@ -10,7 +10,12 @@ import numpy as np
 import pandas as pd
 
 from btc_predictor.data_fetcher import LiveMarketData
-from btc_predictor.predictor import BtcDirectionPredictor, MinutePrediction, classify_direction
+from btc_predictor.predictor import (
+    DEFAULT_HORIZON_MINUTES,
+    BtcDirectionPredictor,
+    MinutePrediction,
+    classify_direction,
+)
 
 DEFAULT_CONTEXT_LENGTHS = (100, 250, 500, 1000, 2000, 5000, 10000)
 ScoreMetric = Literal["confidence", "magnitude"]
@@ -27,6 +32,7 @@ class HistogramBin:
 @dataclass(frozen=True)
 class BacktestSummary:
     context_length: int
+    horizon_minutes: int
     score_by: ScoreMetric
     min_score: float
     windows_evaluated: int
@@ -34,9 +40,9 @@ class BacktestSummary:
     selected_minute_predictions: int
     minute_discarded_pct: float
     minute_directional_accuracy: float
-    selected_t10_predictions: int
-    t10_discarded_pct: float
-    t10_directional_accuracy: float
+    selected_horizon_predictions: int
+    horizon_discarded_pct: float
+    horizon_directional_accuracy: float
     mean_absolute_error_usd: float
     mean_absolute_pct_error: float
     all_minute_scores: tuple[float, ...]
@@ -108,8 +114,10 @@ def run_rolling_backtest(
     min_start_index: int | None = None,
     score_by: ScoreMetric = "confidence",
     min_score: float = 0.60,
+    horizon: int = DEFAULT_HORIZON_MINUTES,
 ) -> BacktestSummary:
-    horizon = 10
+    if horizon <= 0:
+        raise ValueError(f"horizon must be a positive integer, got {horizon}.")
     effective_start = max(context_length, min_start_index or context_length)
     min_required = effective_start + horizon
     if len(df) < min_required:
@@ -125,8 +133,8 @@ def run_rolling_backtest(
     selected_minutes = 0
     correct_minutes = 0
     total_minutes = 0
-    selected_t10 = 0
-    correct_t10 = 0
+    selected_horizon = 0
+    correct_horizon = 0
     abs_errors: list[float] = []
     pct_errors: list[float] = []
 
@@ -141,8 +149,9 @@ def run_rolling_backtest(
             current_timestamp=pd.Timestamp(hist_df["timestamp"].iloc[-1]),
             source="backtest",
         )
-        result = predictor.predict_next_10_minutes(
+        result = predictor.predict_next_minutes(
             market_data=market_data,
+            horizon=horizon,
             context_length=context_length,
             use_covariates=use_covariates,
         )
@@ -163,23 +172,24 @@ def run_rolling_backtest(
                 abs_errors.append(err)
                 pct_errors.append((err / actual_price) * 100.0)
 
-        t10_score = compute_prediction_score(result.minutes[-1], score_by=score_by)
-        if t10_score >= min_score:
-            selected_t10 += 1
+        horizon_score = compute_prediction_score(result.minutes[-1], score_by=score_by)
+        if horizon_score >= min_score:
+            selected_horizon += 1
             if result.overall_direction == classify_direction(float(actual_closes[-1]), current_price):
-                correct_t10 += 1
+                correct_horizon += 1
 
     total_windows = len(selected)
     minute_discarded_pct = ((total_minutes - selected_minutes) / total_minutes) * 100.0 if total_minutes else 0.0
-    t10_discarded_pct = ((total_windows - selected_t10) / total_windows) * 100.0 if total_windows else 0.0
+    horizon_discarded_pct = ((total_windows - selected_horizon) / total_windows) * 100.0 if total_windows else 0.0
 
     minute_acc = (correct_minutes / selected_minutes) if selected_minutes > 0 else float("nan")
-    t10_acc = (correct_t10 / selected_t10) if selected_t10 > 0 else float("nan")
+    horizon_acc = (correct_horizon / selected_horizon) if selected_horizon > 0 else float("nan")
     mae = float(np.mean(abs_errors)) if abs_errors else float("nan")
     mape = float(np.mean(pct_errors)) if pct_errors else float("nan")
 
     return BacktestSummary(
         context_length=context_length,
+        horizon_minutes=horizon,
         score_by=score_by,
         min_score=min_score,
         windows_evaluated=total_windows,
@@ -187,9 +197,9 @@ def run_rolling_backtest(
         selected_minute_predictions=selected_minutes,
         minute_discarded_pct=minute_discarded_pct,
         minute_directional_accuracy=minute_acc,
-        selected_t10_predictions=selected_t10,
-        t10_discarded_pct=t10_discarded_pct,
-        t10_directional_accuracy=t10_acc,
+        selected_horizon_predictions=selected_horizon,
+        horizon_discarded_pct=horizon_discarded_pct,
+        horizon_directional_accuracy=horizon_acc,
         mean_absolute_error_usd=mae,
         mean_absolute_pct_error=mape,
         all_minute_scores=tuple(all_minute_scores),
@@ -207,7 +217,10 @@ def run_context_length_sweep(
     score_by: ScoreMetric = "confidence",
     min_score: float = 0.60,
     output_csv: str | Path | None = None,
+    horizon: int = DEFAULT_HORIZON_MINUTES,
 ) -> list[BacktestSummary]:
+    if horizon <= 0:
+        raise ValueError(f"horizon must be a positive integer, got {horizon}.")
     ordered_lengths = sorted(set(int(c) for c in context_lengths))
     if not ordered_lengths or ordered_lengths[0] < 32:
         raise ValueError("All context lengths must be >= 32.")
@@ -226,6 +239,7 @@ def run_context_length_sweep(
             min_start_index=max_ctx,
             score_by=score_by,
             min_score=min_score,
+            horizon=horizon,
         )
         results.append(summary)
 

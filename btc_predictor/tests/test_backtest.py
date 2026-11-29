@@ -65,17 +65,38 @@ class TestBacktest(unittest.TestCase):
             min_score=0.70,
         )
 
+        self.assertEqual(summary.horizon_minutes, 15)
         self.assertEqual(summary.windows_evaluated, 4)
-        self.assertEqual(summary.total_minute_predictions, 40)
-        self.assertEqual(summary.selected_minute_predictions, 20)
+        self.assertEqual(summary.total_minute_predictions, 60)
+        self.assertEqual(summary.selected_minute_predictions, 30)
         self.assertAlmostEqual(summary.minute_discarded_pct, 50.0)
         self.assertAlmostEqual(summary.minute_directional_accuracy, 1.0)
-        self.assertAlmostEqual(summary.t10_discarded_pct, 50.0)
-        self.assertAlmostEqual(summary.t10_directional_accuracy, 1.0)
+        self.assertAlmostEqual(summary.horizon_discarded_pct, 50.0)
+        self.assertAlmostEqual(summary.horizon_directional_accuracy, 1.0)
 
-        self.assertEqual(sum(b.count for b in summary.histogram), 40)
+        self.assertEqual(sum(b.count for b in summary.histogram), 60)
         hist_text = format_histogram(summary.histogram, score_by="confidence", min_score=0.70)
         self.assertIn("Prediction Value Distribution", hist_text)
+
+    def test_custom_horizon_backtest(self) -> None:
+        df = self._uptrend_df(120)
+        predictor = BtcDirectionPredictor(forecaster=_MixedConfidenceForecaster())
+        summary = run_rolling_backtest(
+            df,
+            predictor,
+            context_length=40,
+            num_windows=4,
+            stride=5,
+            score_by="confidence",
+            min_score=0.70,
+            horizon=10,
+        )
+
+        self.assertEqual(summary.horizon_minutes, 10)
+        self.assertEqual(summary.total_minute_predictions, 40)
+        self.assertEqual(summary.selected_minute_predictions, 20)
+        self.assertAlmostEqual(summary.horizon_discarded_pct, 50.0)
+        self.assertAlmostEqual(summary.horizon_directional_accuracy, 1.0)
 
     def test_all_discarded_returns_nan_without_error(self) -> None:
         df = self._uptrend_df(120)
@@ -115,10 +136,13 @@ class TestBacktest(unittest.TestCase):
             )
 
             self.assertEqual([r.context_length for r in results], [50, 100, 200])
+            self.assertTrue(all(r.horizon_minutes == 15 for r in results))
             self.assertTrue(results_csv.exists())
             saved = pd.read_csv(results_csv)
             self.assertEqual(len(saved), 3)
             self.assertIn("minute_discarded_pct", saved.columns)
+            self.assertIn("horizon_minutes", saved.columns)
+            self.assertIn("horizon_directional_accuracy", saved.columns)
 
 
 if __name__ == "__main__":

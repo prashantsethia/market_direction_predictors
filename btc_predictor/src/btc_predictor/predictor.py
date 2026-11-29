@@ -1,4 +1,4 @@
-"""Model-agnostic 10-minute minute-by-minute Bitcoin direction predictor."""
+"""Model-agnostic minute-by-minute Bitcoin direction predictor."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import pandas as pd
 from btc_predictor.data_fetcher import LiveMarketData
 from btc_predictor.models import BaseForecaster, create_forecaster
 
+DEFAULT_HORIZON_MINUTES = 15
 Direction = Literal["UP", "DOWN", "FLAT"]
 
 QUANTILE_LEVELS = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], dtype=np.float64)
@@ -18,7 +19,7 @@ QUANTILE_LEVELS = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], dtype=
 
 @dataclass(frozen=True)
 class MinutePrediction:
-    """Prediction for a single future minute (t + 1 .. t + 10)."""
+    """Prediction for a single future minute (t + 1 .. t + horizon)."""
 
     minute_offset: int
     timestamp: str
@@ -34,7 +35,7 @@ class MinutePrediction:
 
 @dataclass(frozen=True)
 class ForecastResult:
-    """Complete 10-minute Bitcoin directional forecast."""
+    """Complete Bitcoin directional forecast."""
 
     model: str
     source: str
@@ -87,18 +88,21 @@ def build_past_only_covariates(df: pd.DataFrame) -> np.ndarray:
 
 
 class BtcDirectionPredictor:
-    """Predicts Bitcoin UP/DOWN direction for each of the next 10 minutes."""
+    """Predicts Bitcoin UP/DOWN direction for each of the next N minutes (default: 15)."""
 
     def __init__(self, forecaster: BaseForecaster | None = None) -> None:
         self.forecaster = forecaster or create_forecaster("timesfm3")
 
-    def predict_next_10_minutes(
+    def predict_next_minutes(
         self,
         market_data: LiveMarketData,
+        horizon: int = DEFAULT_HORIZON_MINUTES,
         context_length: int = 512,
         use_covariates: bool = False,
     ) -> ForecastResult:
-        horizon = 10
+        """Forecast minute prices and UP/DOWN directions for the next `horizon` minutes."""
+        if horizon <= 0:
+            raise ValueError(f"horizon must be a positive integer, got {horizon}.")
         df = market_data.df.tail(context_length).copy()
         if len(df) < 32:
             raise ValueError(f"Need at least 32 1-minute points for reliable context, got {len(df)}.")
@@ -158,4 +162,18 @@ class BtcDirectionPredictor:
             up_minutes_count=up_count,
             down_minutes_count=down_count,
             minutes=minutes,
+        )
+
+    def predict_next_10_minutes(
+        self,
+        market_data: LiveMarketData,
+        context_length: int = 512,
+        use_covariates: bool = False,
+    ) -> ForecastResult:
+        """Backward-compatible helper for a fixed 10-minute forecast."""
+        return self.predict_next_minutes(
+            market_data=market_data,
+            horizon=10,
+            context_length=context_length,
+            use_covariates=use_covariates,
         )

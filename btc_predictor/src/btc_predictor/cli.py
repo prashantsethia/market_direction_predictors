@@ -1,4 +1,4 @@
-"""Command-line interface for live 10-minute Bitcoin direction prediction."""
+"""Command-line interface for live Bitcoin direction prediction."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from btc_predictor.data_fetcher import (
     load_history_csv,
 )
 from btc_predictor.models import create_forecaster
-from btc_predictor.predictor import BtcDirectionPredictor, ForecastResult
+from btc_predictor.predictor import DEFAULT_HORIZON_MINUTES, BtcDirectionPredictor, ForecastResult
 
 
 def _fmt_pct(val: float) -> str:
@@ -37,7 +37,7 @@ def _fmt_mape(val: float) -> str:
 
 def format_forecast_table(result: ForecastResult) -> str:
     lines = [
-        f"BTC-USD Live 10-Minute Forecast (Model: {result.model} | Source: {result.source})",
+        f"BTC-USD Live {result.horizon_minutes}-Minute Forecast (Model: {result.model} | Source: {result.source})",
         f"Current Time : {result.current_timestamp}",
         f"Current Price: ${result.current_price:,.2f} (Context: {result.context_length}m)",
         "-" * 88,
@@ -55,8 +55,8 @@ def format_forecast_table(result: ForecastResult) -> str:
         )
     lines.append("-" * 88)
     lines.append(
-        f"10-Min Outlook: {result.overall_direction} ({result.overall_pct_change:+.3f}%) | "
-        f"UP minutes: {result.up_minutes_count}/10, DOWN minutes: {result.down_minutes_count}/10"
+        f"{result.horizon_minutes}-Min Outlook: {result.overall_direction} ({result.overall_pct_change:+.3f}%) | "
+        f"UP minutes: {result.up_minutes_count}/{result.horizon_minutes}, DOWN minutes: {result.down_minutes_count}/{result.horizon_minutes}"
     )
     lines.append("Note: Research/educational use only — not financial advice.")
     return "\n".join(lines)
@@ -65,7 +65,7 @@ def format_forecast_table(result: ForecastResult) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="btc-predict",
-        description="Predict Bitcoin UP/DOWN direction for each of the next 10 minutes.",
+        description=f"Predict Bitcoin UP/DOWN direction for each of the next N minutes (default: {DEFAULT_HORIZON_MINUTES}).",
     )
     sub = parser.add_subparsers(dest="command", required=False)
 
@@ -108,6 +108,12 @@ def build_parser() -> argparse.ArgumentParser:
             action="store_true",
             help="Include past-only volume and high-low spread covariates.",
         )
+        p.add_argument(
+            "--horizon",
+            type=int,
+            default=DEFAULT_HORIZON_MINUTES,
+            help=f"Number of forward minutes to predict (default: {DEFAULT_HORIZON_MINUTES}).",
+        )
 
     def add_filter_args(p: argparse.ArgumentParser) -> None:
         p.add_argument(
@@ -123,11 +129,17 @@ def build_parser() -> argparse.ArgumentParser:
             help="Minimum prediction score to include in accuracy (default: 0.60).",
         )
 
-    p_pred = sub.add_parser("predict", help="Fetch live BTC data and predict the next 10 minutes.")
+    p_pred = sub.add_parser(
+        "predict",
+        help=f"Fetch live BTC data and predict the next N minutes (default: {DEFAULT_HORIZON_MINUTES}).",
+    )
     add_common_args(p_pred)
     p_pred.add_argument("--json", action="store_true", help="Output JSON instead of a table.")
 
-    p_watch = sub.add_parser("watch", help="Continuously refresh live 10-minute predictions.")
+    p_watch = sub.add_parser(
+        "watch",
+        help=f"Continuously refresh live {DEFAULT_HORIZON_MINUTES}-minute predictions.",
+    )
     add_common_args(p_watch)
     p_watch.add_argument("--interval", type=int, default=60, help="Refresh interval in seconds (default: 60).")
 
@@ -174,6 +186,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    if hasattr(args, "horizon") and args.horizon <= 0:
+        parser.error("--horizon must be a positive integer.")
+
     forecaster = create_forecaster(
         model_name=args.model,
         checkpoint_path=args.checkpoint,
@@ -184,8 +199,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if command == "predict":
         market_data = fetch_btc_minute_history(limit=args.context_length, source=args.source)
-        result = predictor.predict_next_10_minutes(
+        result = predictor.predict_next_minutes(
             market_data=market_data,
+            horizon=args.horizon,
             context_length=args.context_length,
             use_covariates=args.use_covariates,
         )
@@ -199,8 +215,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             while True:
                 market_data = fetch_btc_minute_history(limit=args.context_length, source=args.source)
-                result = predictor.predict_next_10_minutes(
+                result = predictor.predict_next_minutes(
                     market_data=market_data,
+                    horizon=args.horizon,
                     context_length=args.context_length,
                     use_covariates=args.use_covariates,
                 )
@@ -217,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
             src_label = args.csv
             ctx_len = args.context_length
         else:
-            fetch_limit = max(args.context_length + 10 + args.windows * args.stride, 512)
+            fetch_limit = max(args.context_length + args.horizon + args.windows * args.stride, 512)
             market_data = fetch_btc_minute_history(limit=min(fetch_limit, 720), source=args.source)
             df = market_data.df
             src_label = market_data.source
@@ -232,20 +249,23 @@ def main(argv: list[str] | None = None) -> int:
             use_covariates=args.use_covariates,
             score_by=args.score_by,
             min_score=args.min_score,
+            horizon=args.horizon,
         )
         print(
             f"Rolling Backtest Summary (Model: {forecaster.name} | Source: {src_label} | "
-            f"Context: {summary.context_length}m | Filter: {summary.score_by}>={summary.min_score:.2f})"
+            f"Horizon: {summary.horizon_minutes}m | Context: {summary.context_length}m | "
+            f"Filter: {summary.score_by}>={summary.min_score:.2f})"
         )
         print(
             f"Selected Min Acc     : {_fmt_pct(summary.minute_directional_accuracy)} "
             f"({summary.selected_minute_predictions}/{summary.total_minute_predictions} kept, "
             f"{summary.minute_discarded_pct:.1f}% discarded)"
         )
+        horizon_label = f"Selected T+{summary.horizon_minutes}m Acc"
         print(
-            f"Selected T+10m Acc   : {_fmt_pct(summary.t10_directional_accuracy)} "
-            f"({summary.selected_t10_predictions}/{summary.windows_evaluated} kept, "
-            f"{summary.t10_discarded_pct:.1f}% discarded)"
+            f"{horizon_label:<21}: {_fmt_pct(summary.horizon_directional_accuracy)} "
+            f"({summary.selected_horizon_predictions}/{summary.windows_evaluated} kept, "
+            f"{summary.horizon_discarded_pct:.1f}% discarded)"
         )
         print(f"MAE (Selected USD)   : {_fmt_usd(summary.mean_absolute_error_usd)}")
         print(f"MAPE (Selected)      : {_fmt_mape(summary.mean_absolute_pct_error)}")
@@ -265,15 +285,18 @@ def main(argv: list[str] | None = None) -> int:
             score_by=args.score_by,
             min_score=args.min_score,
             output_csv=args.results_csv,
+            horizon=args.horizon,
         )
         print(
             f"Context-Length Sweep Summary (Model: {forecaster.name} | CSV: {args.csv} | "
-            f"Filter: {args.score_by}>={args.min_score:.2f})"
+            f"Horizon: {args.horizon}m | Filter: {args.score_by}>={args.min_score:.2f})"
         )
         print("-" * 102)
+        h_acc_col = f"T+{args.horizon} Acc"
+        h_disc_col = f"T+{args.horizon} Disc%"
         print(
             f"{'Ctx':>7} {'Win':>6} {'Min Acc':>9} {'Min Disc%':>10} "
-            f"{'T+10 Acc':>9} {'T+10 Disc%':>11} {'MAE (USD)':>12} {'MAPE':>8}"
+            f"{h_acc_col:>9} {h_disc_col:>11} {'MAE (USD)':>12} {'MAPE':>8}"
         )
         print("-" * 102)
         all_scores: list[float] = []
@@ -282,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"{r.context_length:>7d} {r.windows_evaluated:>6d} "
                 f"{_fmt_pct(r.minute_directional_accuracy):>9} {r.minute_discarded_pct:>9.1f}% "
-                f"{_fmt_pct(r.t10_directional_accuracy):>9} {r.t10_discarded_pct:>10.1f}% "
+                f"{_fmt_pct(r.horizon_directional_accuracy):>9} {r.horizon_discarded_pct:>10.1f}% "
                 f"{_fmt_usd(r.mean_absolute_error_usd):>12} {_fmt_mape(r.mean_absolute_pct_error):>8}"
             )
         print("-" * 102)

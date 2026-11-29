@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "stock-predictor"
 version = "0.1.0"
-description = "5-day stock UP/DOWN direction predictor and context-length backtester with pluggable models"
+description = "10-day (configurable horizon) stock UP/DOWN direction predictor and context-length backtester with pluggable models"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

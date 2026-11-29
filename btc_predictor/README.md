@@ -1,6 +1,6 @@
-# BTC 10-Minute Direction Predictor
+# BTC 15-Minute Direction Predictor
 
-Predicts whether Bitcoin (BTC-USD) will go **UP** or **DOWN** for every minute in the next 10 minutes (`+1m` through `+10m`) using live 1-minute market data and a pluggable forecasting model (`BaseForecaster` in `models.py`, defaulting to `timesfm3`).
+Predicts whether Bitcoin (BTC-USD) will go **UP** or **DOWN** for every minute in the next 15 minutes by default (`+1m` through `+15m`, configurable via `--horizon`) using live 1-minute market data and a pluggable forecasting model (`BaseForecaster` in `models.py`, defaulting to `timesfm3`).
 
 ## Installation
 

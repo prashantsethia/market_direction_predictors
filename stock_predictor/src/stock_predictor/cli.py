@@ -1,4 +1,4 @@
-"""Command-line interface for 5-day stock UP/DOWN direction prediction."""
+"""Command-line interface for stock UP/DOWN direction prediction."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from stock_predictor.data_fetcher import (
     load_stock_csv,
 )
 from stock_predictor.models import create_forecaster
-from stock_predictor.predictor import StockDirectionPredictor, StockForecastResult
+from stock_predictor.predictor import DEFAULT_HORIZON_DAYS, StockDirectionPredictor, StockForecastResult
 
 
 def _fmt_pct(val: float) -> str:
@@ -37,7 +37,7 @@ def _fmt_mape(val: float) -> str:
 
 def format_stock_forecast(result: StockForecastResult) -> str:
     lines = [
-        f"{result.symbol} Live 5-Day Forecast (Model: {result.model} | Target: {result.target_mode} | Source: {result.source})",
+        f"{result.symbol} Live {result.horizon_days}-Day Forecast (Model: {result.model} | Target: {result.target_mode} | Source: {result.source})",
         f"Current Time : {result.current_timestamp}",
         f"Current Price: ${result.current_price:,.2f} (Context: {result.context_length} trading days)",
         "-" * 82,
@@ -54,8 +54,8 @@ def format_stock_forecast(result: StockForecastResult) -> str:
         )
     lines.append("-" * 82)
     lines.append(
-        f"5-Day Outlook: {result.overall_direction} ({result.overall_pct_change:+.2f}%) | "
-        f"UP days: {result.up_days_count}/5, DOWN days: {result.down_days_count}/5"
+        f"{result.horizon_days}-Day Outlook: {result.overall_direction} ({result.overall_pct_change:+.2f}%) | "
+        f"UP days: {result.up_days_count}/{result.horizon_days}, DOWN days: {result.down_days_count}/{result.horizon_days}"
     )
     lines.append("Note: Research/educational use only — not financial advice.")
     return "\n".join(lines)
@@ -64,7 +64,7 @@ def format_stock_forecast(result: StockForecastResult) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="stock-predict",
-        description="Predict stock UP/DOWN direction for each of the next 5 days.",
+        description=f"Predict stock UP/DOWN direction for each of the next N days (default: {DEFAULT_HORIZON_DAYS}).",
     )
     sub = parser.add_subparsers(dest="command", required=False)
 
@@ -75,12 +75,23 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--checkpoint", default=None, help="Optional model checkpoint ID or local path.")
         p.add_argument("--use-covariates", action="store_true")
         p.add_argument("--target", choices=["price", "returns"], default="price")
+        p.add_argument(
+            "--horizon",
+            "--days",
+            type=int,
+            default=DEFAULT_HORIZON_DAYS,
+            dest="horizon",
+            help=f"Number of forward trading days to predict (default: {DEFAULT_HORIZON_DAYS}).",
+        )
 
     def add_filter_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--score-by", choices=["confidence", "magnitude"], default="confidence")
         p.add_argument("--min-score", type=float, default=0.60)
 
-    p_pred = sub.add_parser("predict", help="Fetch live stock data and predict the next 5 days.")
+    p_pred = sub.add_parser(
+        "predict",
+        help=f"Fetch live stock data and predict the next N days (default: {DEFAULT_HORIZON_DAYS}).",
+    )
     p_pred.add_argument("symbol", nargs="?", default="GOOG")
     p_pred.add_argument("--context-length", type=int, default=250)
     p_pred.add_argument("--json", action="store_true")
@@ -133,6 +144,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Saved combined dataset -> {combined}")
         return 0
 
+    if hasattr(args, "horizon") and args.horizon <= 0:
+        parser.error("--horizon must be a positive integer.")
+
     forecaster = create_forecaster(
         model_name=args.model,
         checkpoint_path=args.checkpoint,
@@ -143,8 +157,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if command == "predict":
         stock_data = fetch_stock_history(args.symbol, years=2.0)
-        result = predictor.predict_next_5_days(
+        result = predictor.predict_next_days(
             stock_data=stock_data,
+            horizon=args.horizon,
             context_length=args.context_length,
             use_covariates=args.use_covariates,
             target=args.target,
@@ -168,20 +183,22 @@ def main(argv: list[str] | None = None) -> int:
             target=args.target,
             score_by=args.score_by,
             min_score=args.min_score,
+            horizon=args.horizon,
         )
         print(
             f"Backtest: {res.symbol} | Model: {forecaster.name} | Target: {res.target_mode} | "
-            f"Context: {res.context_length}d | Filter: {res.score_by}>={res.min_score:.2f}"
+            f"Horizon: {res.horizon_days}d | Context: {res.context_length}d | Filter: {res.score_by}>={res.min_score:.2f}"
         )
         print(
             f"Selected Day Acc     : {_fmt_pct(res.day_directional_accuracy)} "
             f"({res.selected_day_predictions}/{res.total_day_predictions} kept, "
             f"{res.day_discarded_pct:.1f}% discarded)"
         )
+        horizon_label = f"Selected D+{res.horizon_days} Acc"
         print(
-            f"Selected D+5 Acc     : {_fmt_pct(res.d5_directional_accuracy)} "
-            f"({res.selected_d5_predictions}/{res.windows_evaluated} kept, "
-            f"{res.d5_discarded_pct:.1f}% discarded)"
+            f"{horizon_label:<21}: {_fmt_pct(res.horizon_directional_accuracy)} "
+            f"({res.selected_horizon_predictions}/{res.windows_evaluated} kept, "
+            f"{res.horizon_discarded_pct:.1f}% discarded)"
         )
         print(f"MAE (Selected USD)   : {_fmt_usd(res.mean_absolute_error_usd)}")
         print(f"MAPE (Selected)      : {_fmt_mape(res.mean_absolute_pct_error)}")
@@ -202,15 +219,18 @@ def main(argv: list[str] | None = None) -> int:
             score_by=args.score_by,
             min_score=args.min_score,
             output_csv=args.results_csv,
+            horizon=args.horizon,
         )
         print(
             f"Stock Context-Length Sweep Results (Model: {forecaster.name} | Target: {args.target} | "
-            f"Filter: {args.score_by}>={args.min_score:.2f} | {len(results)} pairs)"
+            f"Horizon: {args.horizon}d | Filter: {args.score_by}>={args.min_score:.2f} | {len(results)} pairs)"
         )
         print("-" * 106)
+        h_acc_col = f"D+{args.horizon} Acc"
+        h_disc_col = f"D+{args.horizon} Disc%"
         print(
             f"{'Symbol':<7} {'Ctx':>5} {'Day Acc':>9} {'Day Disc%':>10} "
-            f"{'D+5 Acc':>9} {'D+5 Disc%':>10} {'MAE (USD)':>11} {'MAPE':>8}"
+            f"{h_acc_col:>9} {h_disc_col:>10} {'MAE (USD)':>11} {'MAPE':>8}"
         )
         print("-" * 106)
         all_scores: list[float] = []
@@ -219,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"{r.symbol:<7} {r.context_length:>5d} "
                 f"{_fmt_pct(r.day_directional_accuracy):>9} {r.day_discarded_pct:>9.1f}% "
-                f"{_fmt_pct(r.d5_directional_accuracy):>9} {r.d5_discarded_pct:>9.1f}% "
+                f"{_fmt_pct(r.horizon_directional_accuracy):>9} {r.horizon_discarded_pct:>9.1f}% "
                 f"{_fmt_usd(r.mean_absolute_error_usd):>11} {_fmt_mape(r.mean_absolute_pct_error):>8}"
             )
         print("-" * 106)

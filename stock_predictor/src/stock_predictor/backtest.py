@@ -10,7 +10,13 @@ import numpy as np
 import pandas as pd
 
 from stock_predictor.data_fetcher import LiveStockData, load_stock_csv
-from stock_predictor.predictor import DayPrediction, StockDirectionPredictor, TargetMode, classify_direction
+from stock_predictor.predictor import (
+    DEFAULT_HORIZON_DAYS,
+    DayPrediction,
+    StockDirectionPredictor,
+    TargetMode,
+    classify_direction,
+)
 
 DEFAULT_CONTEXT_LENGTHS = (50, 100, 150, 200, 300, 400, 500)
 ScoreMetric = Literal["confidence", "magnitude"]
@@ -29,6 +35,7 @@ class SymbolBacktestResult:
     symbol: str
     target_mode: TargetMode
     context_length: int
+    horizon_days: int
     score_by: ScoreMetric
     min_score: float
     windows_evaluated: int
@@ -36,9 +43,9 @@ class SymbolBacktestResult:
     selected_day_predictions: int
     day_discarded_pct: float
     day_directional_accuracy: float
-    selected_d5_predictions: int
-    d5_discarded_pct: float
-    d5_directional_accuracy: float
+    selected_horizon_predictions: int
+    horizon_discarded_pct: float
+    horizon_directional_accuracy: float
     mean_absolute_error_usd: float
     mean_absolute_pct_error: float
     all_day_scores: tuple[float, ...]
@@ -112,8 +119,10 @@ def run_symbol_backtest(
     min_start_index: int | None = None,
     score_by: ScoreMetric = "confidence",
     min_score: float = 0.60,
+    horizon: int = DEFAULT_HORIZON_DAYS,
 ) -> SymbolBacktestResult:
-    horizon = 5
+    if horizon <= 0:
+        raise ValueError(f"horizon must be a positive integer, got {horizon}.")
     effective_start = max(context_length, min_start_index or context_length)
     min_required = effective_start + horizon
     if len(df) < min_required:
@@ -131,8 +140,8 @@ def run_symbol_backtest(
     selected_days = 0
     correct_days = 0
     total_days = 0
-    selected_d5 = 0
-    correct_d5 = 0
+    selected_horizon = 0
+    correct_horizon = 0
     abs_errors: list[float] = []
     pct_errors: list[float] = []
 
@@ -148,8 +157,9 @@ def run_symbol_backtest(
             current_timestamp=pd.Timestamp(hist_df["date"].iloc[-1]),
             source="backtest",
         )
-        result = predictor.predict_next_5_days(
+        result = predictor.predict_next_days(
             stock_data=stock_data,
+            horizon=horizon,
             context_length=context_length,
             use_covariates=use_covariates,
             target=target,
@@ -171,18 +181,18 @@ def run_symbol_backtest(
                 abs_errors.append(err)
                 pct_errors.append((err / actual_price) * 100.0)
 
-        d5_score = compute_prediction_score(result.days[-1], score_by=score_by)
-        if d5_score >= min_score:
-            selected_d5 += 1
+        horizon_score = compute_prediction_score(result.days[-1], score_by=score_by)
+        if horizon_score >= min_score:
+            selected_horizon += 1
             if result.overall_direction == classify_direction(float(actual_closes[-1]), current_price):
-                correct_d5 += 1
+                correct_horizon += 1
 
     total_windows = len(selected)
     day_discarded_pct = ((total_days - selected_days) / total_days) * 100.0 if total_days else 0.0
-    d5_discarded_pct = ((total_windows - selected_d5) / total_windows) * 100.0 if total_windows else 0.0
+    horizon_discarded_pct = ((total_windows - selected_horizon) / total_windows) * 100.0 if total_windows else 0.0
 
     day_acc = (correct_days / selected_days) if selected_days > 0 else float("nan")
-    d5_acc = (correct_d5 / selected_d5) if selected_d5 > 0 else float("nan")
+    horizon_acc = (correct_horizon / selected_horizon) if selected_horizon > 0 else float("nan")
     mae = float(np.mean(abs_errors)) if abs_errors else float("nan")
     mape = float(np.mean(pct_errors)) if pct_errors else float("nan")
 
@@ -190,6 +200,7 @@ def run_symbol_backtest(
         symbol=symbol,
         target_mode=target,
         context_length=context_length,
+        horizon_days=horizon,
         score_by=score_by,
         min_score=min_score,
         windows_evaluated=total_windows,
@@ -197,9 +208,9 @@ def run_symbol_backtest(
         selected_day_predictions=selected_days,
         day_discarded_pct=day_discarded_pct,
         day_directional_accuracy=day_acc,
-        selected_d5_predictions=selected_d5,
-        d5_discarded_pct=d5_discarded_pct,
-        d5_directional_accuracy=d5_acc,
+        selected_horizon_predictions=selected_horizon,
+        horizon_discarded_pct=horizon_discarded_pct,
+        horizon_directional_accuracy=horizon_acc,
         mean_absolute_error_usd=mae,
         mean_absolute_pct_error=mape,
         all_day_scores=tuple(all_day_scores),
@@ -219,7 +230,10 @@ def run_multi_symbol_sweep(
     score_by: ScoreMetric = "confidence",
     min_score: float = 0.60,
     output_csv: str | Path | None = None,
+    horizon: int = DEFAULT_HORIZON_DAYS,
 ) -> list[SymbolBacktestResult]:
+    if horizon <= 0:
+        raise ValueError(f"horizon must be a positive integer, got {horizon}.")
     ordered_lengths = sorted(set(int(c) for c in context_lengths))
     if not ordered_lengths or ordered_lengths[0] < 32:
         raise ValueError("All context lengths must be >= 32.")
@@ -242,10 +256,10 @@ def run_multi_symbol_sweep(
             )
 
         max_ctx = ordered_lengths[-1]
-        aligned_start = max_ctx if len(df) >= max_ctx + 5 else None
+        aligned_start = max_ctx if len(df) >= max_ctx + horizon else None
 
         for ctx_len in ordered_lengths:
-            if len(df) < ctx_len + 5:
+            if len(df) < ctx_len + horizon:
                 continue
             res = run_symbol_backtest(
                 symbol=sym_upper,
@@ -259,6 +273,7 @@ def run_multi_symbol_sweep(
                 min_start_index=aligned_start,
                 score_by=score_by,
                 min_score=min_score,
+                horizon=horizon,
             )
             all_results.append(res)
 
